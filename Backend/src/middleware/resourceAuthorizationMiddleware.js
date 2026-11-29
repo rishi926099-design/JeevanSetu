@@ -1,74 +1,133 @@
+
 import mongoose from "mongoose";
 
 import { MedicalRecord } from "../models/MedicalRecord.js";
 import { Prescription } from "../models/Prescription.js";
 import { Referral } from "../models/Referral.js";
-
 import { Consent } from "../models/Consent.js";
 
 import ApiError from "../utils/ApiError.js";
 import asyncHandler from "../utils/asyncHandler.js";
 
+const isValidObjectId = (id) =>
+  Boolean(id) && mongoose.Types.ObjectId.isValid(String(id));
+
+const getResource = async (resourceType, resourceId) => {
+  switch (resourceType) {
+    case "MedicalRecord":
+      return MedicalRecord.findById(resourceId);
+
+    case "Prescription":
+      return Prescription.findById(resourceId);
+
+    case "Referral":
+      return Referral.findById(resourceId);
+
+    default:
+      throw new ApiError(500, "Invalid resource type");
+  }
+};
+
+const getDoctorConsentDetails = (resourceType, resource, doctorId) => {
+  let hospitalId;
+  let medicalRecordId;
+  let allowedConsentTypes;
+
+  switch (resourceType) {
+    case "MedicalRecord":
+      hospitalId = resource.hospital;
+      medicalRecordId = resource._id;
+      allowedConsentTypes = [
+        "Medical Record Access",
+        "Full Health Record",
+      ];
+      break;
+
+    case "Prescription":
+      hospitalId = resource.hospital;
+      medicalRecordId = resource.medicalRecord;
+      allowedConsentTypes = [
+        "Prescription Access",
+        "Full Health Record",
+      ];
+      break;
+
+    case "Referral":
+      if (
+        resource.referredByDoctor?.toString() === doctorId.toString()
+      ) {
+        hospitalId = resource.referredFromHospital;
+      } else if (
+        resource.referredToDoctor?.toString() === doctorId.toString()
+      ) {
+        hospitalId = resource.referredToHospital;
+      } else {
+        throw new ApiError(
+          403,
+          "You are not associated with this referral"
+        );
+      }
+
+      medicalRecordId = resource.medicalRecord;
+      allowedConsentTypes = [
+        "Referral",
+        "Full Health Record",
+      ];
+      break;
+
+    default:
+      throw new ApiError(500, "Invalid resource type");
+  }
+
+  if (!isValidObjectId(hospitalId)) {
+    throw new ApiError(
+      403,
+      "Valid hospital association is required"
+    );
+  }
+
+  return {
+    hospitalId,
+    medicalRecordId,
+    allowedConsentTypes,
+  };
+};
+
 const checkResourceAccess = (resourceType) =>
   asyncHandler(async (req, res, next) => {
     const resourceId = req.params.id;
 
-    if (!resourceId) {
-      throw new ApiError(400, "Resource ID is required");
-    }
-
-    if (!mongoose.Types.ObjectId.isValid(resourceId)) {
+    if (!isValidObjectId(resourceId)) {
       throw new ApiError(400, "Invalid resource ID");
     }
 
-    let resource;
-    let patientId;
-
-    // -----------------------------------
-    // Find Resource
-    // -----------------------------------
-
-    switch (resourceType) {
-      case "MedicalRecord":
-        resource = await MedicalRecord.findById(resourceId);
-        break;
-
-      case "Prescription":
-        resource = await Prescription.findById(resourceId);
-        break;
-
-      case "Referral":
-        resource = await Referral.findById(resourceId);
-        break;
-
-      default:
-        throw new ApiError(500, "Invalid resource type");
+    if (!req.user) {
+      throw new ApiError(401, "Authentication required");
     }
+
+    const resource = await getResource(resourceType, resourceId);
 
     if (!resource) {
-      throw new ApiError(
-        404,
-        `${resourceType} not found`
-      );
+      throw new ApiError(404, `${resourceType} not found`);
     }
 
-    patientId = resource.patient;
+    const patientId = resource.patient;
 
-    if (!patientId) {
+    if (!isValidObjectId(patientId)) {
       throw new ApiError(
         400,
-        "Patient information is missing from this resource"
+        "Valid patient information is missing"
       );
     }
 
-    // -----------------------------------
-    // Patient Access
-    // -----------------------------------
+    const role = req.user.role;
+    const profileId = req.user.profileId;
 
-    if (req.user.role === "patient") {
+    // Patient access: only own resources
+    if (role === "patient") {
       if (
-        req.user.profileId.toString() !==
-        patientId.toString()
+        !isValidObjectId(profileId) ||
+        profileId.toString() !== patientId.toString()
       ) {
         throw new ApiError(
           403,
@@ -82,32 +141,51 @@ const checkResourceAccess = (resourceType) =>
       return next();
     }
 
-    // -----------------------------------
-    // Super Admin
-    // -----------------------------------
-
-    if (req.user.role === "superAdmin") {
+    // SuperAdmin access
+    if (role === "superAdmin") {
       req.resource = resource;
       req.patientId = patientId;
 
       return next();
     }
 
-    // -----------------------------------
-    // Hospital Admin
-    // -----------------------------------
-
-    if (req.user.role === "hospitalAdmin") {
+    // Hospital Admin access
+    if (role === "hospitalAdmin") {
       if (
-        resource.hospital &&
-        req.user.profileType === "Hospital" &&
-        resource.hospital.toString() !==
-          req.user.profileId.toString()
+        req.user.profileType !== "Hospital" ||
+        !isValidObjectId(profileId)
       ) {
         throw new ApiError(
           403,
-          "You do not have access to this hospital's resource"
+          "Valid hospital administrator profile is required"
         );
+      }
+
+      const adminHospitalId = profileId.toString();
+
+      if (resourceType === "Referral") {
+        const isSourceHospital =
+          resource.referredFromHospital?.toString() === adminHospitalId;
+
+        const isDestinationHospital =
+          resource.referredToHospital?.toString() === adminHospitalId;
+
+        if (!isSourceHospital && !isDestinationHospital) {
+          throw new ApiError(
+            403,
+            "You do not have access to this referral"
+          );
+        }
+      } else {
+        if (
+          !resource.hospital ||
+          resource.hospital.toString() !== adminHospitalId
+        ) {
+          throw new ApiError(
+            403,
+            "You do not have access to this hospital's resource"
+          );
+        }
       }
 
       req.resource = resource;
@@ -116,23 +194,48 @@ const checkResourceAccess = (resourceType) =>
       return next();
     }
 
-    // -----------------------------------
-    // Doctor
-    // -----------------------------------
+    // Doctor access: valid patient consent required
+    if (role === "doctor") {
+      if (!isValidObjectId(profileId)) {
+        throw new ApiError(
+          403,
+          "Valid doctor profile is required"
+        );
+      }
 
-    if (req.user.role === "doctor") {
+      const {
+        hospitalId,
+        medicalRecordId,
+        allowedConsentTypes,
+      } = getDoctorConsentDetails(
+        resourceType,
+        resource,
+        profileId
+      );
+
+      const now = new Date();
+
       const consent = await Consent.findOne({
         patient: patientId,
-        grantedToDoctor: req.user.profileId,
+        grantedToDoctor: profileId,
+        grantedToHospital: hospitalId,
         status: "Approved",
-        $or: [
+        consentType: {
+          $in: allowedConsentTypes,
+        },
+        revokedAt: null,
+        $and: [
           {
-            expiresAt: null,
+            $or: [
+              { expiresAt: null },
+              { expiresAt: { $gt: now } },
+            ],
           },
           {
-            expiresAt: {
-              $gt: new Date(),
-            },
+            $or: [
+              { medicalRecord: null },
+              { medicalRecord: medicalRecordId },
+            ],
           },
         ],
       }).sort({
@@ -146,17 +249,12 @@ const checkResourceAccess = (resourceType) =>
         );
       }
 
-      // Store consent for later use
       req.consent = consent;
       req.resource = resource;
       req.patientId = patientId;
 
       return next();
     }
-
-    // -----------------------------------
-    // Unknown Role
-    // -----------------------------------
 
     throw new ApiError(
       403,

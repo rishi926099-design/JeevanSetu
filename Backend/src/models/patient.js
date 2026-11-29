@@ -1,3 +1,4 @@
+
 import mongoose from "mongoose";
 
 const patientSchema = new mongoose.Schema(
@@ -144,8 +145,10 @@ const patientSchema = new mongoose.Schema(
   }
 );
 
-patientSchema.index({ email: 1 });
-patientSchema.index({ phone: 1 });
+// INDEXES
+// email and phone already have unique indexes.
+// Do not declare them again.
+
 patientSchema.index({ accountStatus: 1 });
 
 const Patient = mongoose.model("Patient", patientSchema);

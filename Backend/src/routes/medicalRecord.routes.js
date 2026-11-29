@@ -1,3 +1,4 @@
+
 import { Router } from "express";
 
 import verifyJWT from "../middleware/authMiddleware.js";
@@ -15,25 +16,21 @@ import {
 
 const router = Router();
 
-// ==========================================
-// CREATE MEDICAL RECORD
-// ==========================================
+// All routes require authentication
+router.use(verifyJWT);
 
+// Create medical record
 router.post(
   "/",
-  verifyJWT,
-  authorizeRoles("doctor", "hospitalAdmin", "superAdmin"),
+  authorizeRoles("doctor"),
   checkConsent,
   createMedicalRecord
 );
 
-// ==========================================
-// GET ALL MEDICAL RECORDS
-// ==========================================
-
+// Get medical records
+// Controller must apply patient/doctor/hospital-level filtering
 router.get(
   "/",
-  verifyJWT,
   authorizeRoles(
     "patient",
     "doctor",
@@ -43,13 +40,9 @@ router.get(
   getAllMedicalRecords
 );
 
-// ==========================================
-// GET MEDICAL RECORD BY ID
-// ==========================================
-
+// Get medical record by ID
 router.get(
   "/:id",
-  verifyJWT,
   authorizeRoles(
     "patient",
     "doctor",
@@ -60,36 +53,20 @@ router.get(
   getMedicalRecordById
 );
 
-// ==========================================
-// UPDATE MEDICAL RECORD
-// ==========================================
-
+// Update medical record
 router.patch(
   "/:id",
-  verifyJWT,
-  authorizeRoles(
-    "doctor",
-    "hospitalAdmin",
-    "superAdmin"
-  ),
+  authorizeRoles("doctor", "superAdmin"),
   checkResourceAccess("MedicalRecord"),
   updateMedicalRecord
 );
 
-// ==========================================
-// DELETE MEDICAL RECORD
-// ==========================================
-
-router.delete(
-  "/:id",
-  verifyJWT,
-  authorizeRoles(
-    "doctor",
-    "hospitalAdmin",
-    "superAdmin"
-  ),
+router.patch(
+  "/:id/archive",
+  authorizeRoles("superAdmin"),
   checkResourceAccess("MedicalRecord"),
   deleteMedicalRecord
+  
 );
 
 export default router;

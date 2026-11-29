@@ -1,3 +1,4 @@
+
 import { Router } from "express";
 
 import verifyJWT from "../middleware/authMiddleware.js";
@@ -9,82 +10,45 @@ import {
   getAppointmentById,
   updateAppointment,
   cancelAppointment,
-  deleteAppointment,
 } from "../controllers/AppointmentController.js";
 
 const router = Router();
 
-// CREATE
+router.use(verifyJWT);
+
+// Create appointment - Patient only
 router.post(
   "/",
-  verifyJWT,
-  authorizeRoles(
-    "patient",
-    "doctor",
-    "hospitalAdmin",
-    "superAdmin"
-  ),
+  authorizeRoles("patient"),
   createAppointment
 );
 
-// GET ALL
+// Get all scoped appointments
 router.get(
   "/",
-  verifyJWT,
-  authorizeRoles(
-    "patient",
-    "doctor",
-    "hospitalAdmin",
-    "superAdmin"
-  ),
+  authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
   getAllAppointments
 );
 
-// GET BY ID
-router.get(
-  "/:id",
-  verifyJWT,
-  authorizeRoles(
-    "patient",
-    "doctor",
-    "hospitalAdmin",
-    "superAdmin"
-  ),
-  getAppointmentById
-);
-
-// UPDATE
-router.patch(
-  "/:id",
-  verifyJWT,
-  authorizeRoles(
-    "patient",
-    "doctor",
-    "hospitalAdmin",
-    "superAdmin"
-  ),
-  updateAppointment
-);
-
-// CANCEL
+// Cancel appointment
 router.patch(
   "/:id/cancel",
-  verifyJWT,
-  authorizeRoles(
-    "patient",
-    "doctor",
-    "hospitalAdmin",
-    "superAdmin"
-  ),
+  authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
   cancelAppointment
 );
 
-// DELETE
-router.delete(
+// Update appointment
+router.patch(
   "/:id",
-  verifyJWT,
-  authorizeRoles("hospitalAdmin", "superAdmin"),
-  deleteAppointment
+  authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
+  updateAppointment
+);
+
+// Get appointment by ID
+router.get(
+  "/:id",
+  authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
+  getAppointmentById
 );
 
 export default router;

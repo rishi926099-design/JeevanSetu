@@ -9,7 +9,7 @@ import {
   getCurrentUser,
   logout,
   changePassword,
-  createSuperAdmin,
+  
 } from "../controllers/AuthController.js";
 
 const router = Router();
@@ -53,9 +53,6 @@ router.patch(
   changePassword
 );
 
-router.post(
-  "/create-super-admin",
-  createSuperAdmin
-);
+
 
 export default router;

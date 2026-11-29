@@ -1,14 +1,11 @@
+
 import mongoose from "mongoose";
-
-
+import Hospital from "../models/Hospital.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import ApiError from "../utils/ApiError.js";
 import ApiResponse from "../utils/ApiResponse.js";
 
-// ==========================================
 // CREATE HOSPITAL
-// ==========================================
-
 const createHospital = asyncHandler(async (req, res) => {
   const {
     hospitalName,
@@ -32,108 +29,61 @@ const createHospital = asyncHandler(async (req, res) => {
   } = req.body;
 
   if (!hospitalName || !hospitalCode || !registrationNumber) {
-    throw new ApiError(
-      400,
-      "Hospital name, hospital code and registration number are required"
-    );
+    throw new ApiError(400, "Hospital name, code and registration number are required");
   }
 
-  if (!address?.city || !address?.district || !address?.state) {
-    throw new ApiError(
-      400,
-      "Hospital city, district and state are required"
-    );
+  if (!address?.city || !address?.district || !address?.state || !address?.pincode) {
+    throw new ApiError(400, "City, district, state and pincode are required");
   }
 
-  if (!address?.pincode) {
-    throw new ApiError(
-      400,
-      "Hospital pincode is required"
-    );
-  }
+  const normalizedCode = hospitalCode.toUpperCase().trim();
+  const normalizedRegistration = registrationNumber.trim();
 
   const existingHospital = await Hospital.findOne({
     $or: [
-      { hospitalCode: hospitalCode.toUpperCase().trim() },
-      { registrationNumber: registrationNumber.trim() },
+      { hospitalCode: normalizedCode },
+      { registrationNumber: normalizedRegistration },
     ],
     isDeleted: false,
   });
 
   if (existingHospital) {
-    throw new ApiError(
-      409,
-      "Hospital with this code or registration number already exists"
-    );
+    throw new ApiError(409, "Hospital code or registration number already exists");
   }
 
   const hospital = await Hospital.create({
     hospitalName: hospitalName.trim(),
-
-    hospitalCode: hospitalCode.toUpperCase().trim(),
-
-    registrationNumber: registrationNumber.trim(),
-
+    hospitalCode: normalizedCode,
+    registrationNumber: normalizedRegistration,
     description,
-
     logo,
-
     contact,
-
     address,
-
     geoLocation,
-
     hospitalType,
-
     ownership,
-
     departments,
-
     specializations,
-
     facilities,
-
     services,
-
     capacity,
-
     workingHours,
-
     emergencyServices,
-
     aiFeatures,
-
     createdBy: req.user._id,
-
     updatedBy: req.user._id,
-
     status: "Active",
-
     isDeleted: false,
   });
 
   return res.status(201).json(
-    new ApiResponse(
-      201,
-      hospital,
-      "Hospital created successfully"
-    )
+    new ApiResponse(201, hospital, "Hospital created successfully")
   );
 });
 
-// ==========================================
 // GET ALL HOSPITALS
-// ==========================================
-
 const getAllHospitals = asyncHandler(async (req, res) => {
-  const {
-    city,
-    state,
-    hospitalType,
-    ownership,
-    search,
-  } = req.query;
+  const { city, state, hospitalType, ownership, search } = req.query;
 
   const filter = {
     isDeleted: false,
@@ -141,17 +91,11 @@ const getAllHospitals = asyncHandler(async (req, res) => {
   };
 
   if (city) {
-    filter["address.city"] = new RegExp(
-      `^${city}$`,
-      "i"
-    );
+    filter["address.city"] = new RegExp(`^${city}$`, "i");
   }
 
   if (state) {
-    filter["address.state"] = new RegExp(
-      `^${state}$`,
-      "i"
-    );
+    filter["address.state"] = new RegExp(`^${state}$`, "i");
   }
 
   if (hospitalType) {
@@ -163,38 +107,24 @@ const getAllHospitals = asyncHandler(async (req, res) => {
   }
 
   if (search) {
-    filter.$text = {
-      $search: search,
-    };
+    filter.$text = { $search: search };
   }
 
   const hospitals = await Hospital.find(filter)
-    .sort({
-      createdAt: -1,
-    })
+    .sort({ createdAt: -1 })
     .select("-documents");
 
   return res.status(200).json(
-    new ApiResponse(
-      200,
-      hospitals,
-      "Hospitals fetched successfully"
-    )
+    new ApiResponse(200, hospitals, "Hospitals fetched successfully")
   );
 });
 
-// ==========================================
 // GET HOSPITAL BY ID
-// ==========================================
-
 const getHospitalById = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
   if (!mongoose.Types.ObjectId.isValid(id)) {
-    throw new ApiError(
-      400,
-      "Invalid hospital ID"
-    );
+    throw new ApiError(400, "Invalid hospital ID");
   }
 
   const hospital = await Hospital.findOne({
@@ -203,33 +133,20 @@ const getHospitalById = asyncHandler(async (req, res) => {
   }).select("-documents");
 
   if (!hospital) {
-    throw new ApiError(
-      404,
-      "Hospital not found"
-    );
+    throw new ApiError(404, "Hospital not found");
   }
 
   return res.status(200).json(
-    new ApiResponse(
-      200,
-      hospital,
-      "Hospital fetched successfully"
-    )
+    new ApiResponse(200, hospital, "Hospital fetched successfully")
   );
 });
 
-// ==========================================
 // UPDATE HOSPITAL
-// ==========================================
-
 const updateHospital = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
   if (!mongoose.Types.ObjectId.isValid(id)) {
-    throw new ApiError(
-      400,
-      "Invalid hospital ID"
-    );
+    throw new ApiError(400, "Invalid hospital ID");
   }
 
   const hospital = await Hospital.findOne({
@@ -238,60 +155,62 @@ const updateHospital = asyncHandler(async (req, res) => {
   });
 
   if (!hospital) {
-    throw new ApiError(
-      404,
-      "Hospital not found"
-    );
+    throw new ApiError(404, "Hospital not found");
   }
 
-  // Prevent changing protected fields
-  const updates = {
-    ...req.body,
-    updatedBy: req.user._id,
-  };
+  const updates = { ...req.body };
 
   delete updates._id;
   delete updates.createdBy;
   delete updates.isDeleted;
+  delete updates.updatedBy;
 
   if (updates.hospitalCode) {
-    updates.hospitalCode =
-      updates.hospitalCode.toUpperCase().trim();
+    updates.hospitalCode = updates.hospitalCode.toUpperCase().trim();
   }
 
-  const updatedHospital =
-    await Hospital.findByIdAndUpdate(
-      id,
-      {
-        $set: updates,
-      },
-      {
-        new: true,
-        runValidators: true,
-      }
-    ).select("-documents");
+  if (updates.registrationNumber) {
+    updates.registrationNumber = updates.registrationNumber.trim();
+  }
+
+  if (updates.hospitalCode || updates.registrationNumber) {
+    const duplicate = await Hospital.findOne({
+      _id: { $ne: id },
+      isDeleted: false,
+      $or: [
+        ...(updates.hospitalCode
+          ? [{ hospitalCode: updates.hospitalCode }]
+          : []),
+        ...(updates.registrationNumber
+          ? [{ registrationNumber: updates.registrationNumber }]
+          : []),
+      ],
+    });
+
+    if (duplicate) {
+      throw new ApiError(409, "Hospital code or registration number already exists");
+    }
+  }
+
+  updates.updatedBy = req.user._id;
+
+  const updatedHospital = await Hospital.findByIdAndUpdate(
+    id,
+    { $set: updates },
+    { new: true, runValidators: true }
+  ).select("-documents");
 
   return res.status(200).json(
-    new ApiResponse(
-      200,
-      updatedHospital,
-      "Hospital updated successfully"
-    )
+    new ApiResponse(200, updatedHospital, "Hospital updated successfully")
   );
 });
 
-// ==========================================
-// DELETE HOSPITAL
-// ==========================================
-
+// DELETE HOSPITAL (SOFT DELETE)
 const deleteHospital = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
   if (!mongoose.Types.ObjectId.isValid(id)) {
-    throw new ApiError(
-      400,
-      "Invalid hospital ID"
-    );
+    throw new ApiError(400, "Invalid hospital ID");
   }
 
   const hospital = await Hospital.findOne({
@@ -300,10 +219,7 @@ const deleteHospital = asyncHandler(async (req, res) => {
   });
 
   if (!hospital) {
-    throw new ApiError(
-      404,
-      "Hospital not found"
-    );
+    throw new ApiError(404, "Hospital not found");
   }
 
   hospital.isDeleted = true;
@@ -313,14 +229,11 @@ const deleteHospital = asyncHandler(async (req, res) => {
   await hospital.save();
 
   return res.status(200).json(
-    new ApiResponse(
-      200,
-      null,
-      "Hospital deleted successfully"
-    )
+    new ApiResponse(200, null, "Hospital deleted successfully")
   );
 });
 
+// EXPORTS
 export {
   createHospital,
   getAllHospitals,

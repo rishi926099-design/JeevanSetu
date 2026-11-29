@@ -6,7 +6,7 @@ import {
   getPrescriptionById,
   getPrescriptionsByPatient,
   updatePrescription,
-  deletePrescription,
+
 } from "../controllers/PrescriptionController.js";
 
 import verifyJWT from "../middleware/authMiddleware.js";
@@ -54,12 +54,5 @@ router.patch(
   updatePrescription
 );
 
-// Delete Prescription
-router.delete(
-  "/:id",
-  verifyJWT,
-  authorizeRoles("doctor", "hospitalAdmin", "superAdmin"),
-  deletePrescription
-);
 
 export default router;

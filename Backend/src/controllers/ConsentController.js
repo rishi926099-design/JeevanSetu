@@ -1,3 +1,4 @@
+
 import mongoose from "mongoose";
 
 import asyncHandler from "../utils/asyncHandler.js";
@@ -5,10 +6,77 @@ import ApiError from "../utils/ApiError.js";
 import ApiResponse from "../utils/ApiResponse.js";
 import { Consent } from "../models/Consent.js";
 
-// CREATE CONSENT
+const isValidId = (id) =>
+  Boolean(id) && mongoose.Types.ObjectId.isValid(String(id));
+
+const populateConsent = (query) =>
+  query
+    .populate("patient", "Name email")
+    .populate("grantedToHospital", "hospitalName")
+    .populate("grantedToDoctor", "Name specialization")
+    .populate("medicalRecord", "diagnosis reportTitle visitDate");
+
+// Only the patient who owns the consent can modify it.
+const getPatientConsent = async (id, profileId) => {
+  if (!isValidId(id) || !isValidId(profileId)) {
+    throw new ApiError(400, "Invalid consent or patient ID");
+  }
+
+  const consent = await Consent.findOne({
+    _id: id,
+    patient: profileId,
+  });
+
+  if (!consent) {
+    throw new ApiError(404, "Consent not found");
+  }
+
+  return consent;
+};
+
+// Role-based consent visibility.
+const getConsentScope = (user) => {
+  if (!user) {
+    throw new ApiError(401, "Authentication required");
+  }
+
+  if (user.role === "superAdmin") {
+    return {};
+  }
+
+  if (!isValidId(user.profileId)) {
+    throw new ApiError(403, "Valid user profile is required");
+  }
+
+  if (user.role === "patient") {
+    return { patient: user.profileId };
+  }
+
+  if (user.role === "doctor") {
+    return { grantedToDoctor: user.profileId };
+  }
+
+  if (user.role === "hospitalAdmin") {
+    if (user.profileType !== "Hospital") {
+      throw new ApiError(403, "Invalid hospital administrator profile");
+    }
+
+    return { grantedToHospital: user.profileId };
+  }
+
+  throw new ApiError(403, "Access denied");
+};
+
+// CREATE CONSENT - Patient only
 const createConsent = asyncHandler(async (req, res) => {
+  if (req.user.role !== "patient" || !isValidId(req.user.profileId)) {
+    throw new ApiError(
+      403,
+      "Only patients can create consent requests"
+    );
+  }
+
   const {
-    patient,
     grantedToHospital,
     grantedToDoctor,
     medicalRecord,
@@ -16,253 +84,277 @@ const createConsent = asyncHandler(async (req, res) => {
     purpose,
     accessLevel,
     expiresAt,
-    ipAddress,
-    deviceInfo,
   } = req.body;
 
   if (
-    !patient ||
-    !grantedToHospital ||
+    !isValidId(grantedToHospital) ||
     !consentType ||
-    !purpose
+    !purpose?.trim?.()
   ) {
     throw new ApiError(
       400,
-      "Patient, hospital, consent type and purpose are required"
+      "Valid hospital, consent type and purpose are required"
     );
   }
 
-  const ids = [
-    patient,
-    grantedToHospital,
-    grantedToDoctor,
-    medicalRecord,
-  ].filter(Boolean);
+  if (
+    grantedToDoctor !== undefined &&
+    grantedToDoctor !== null &&
+    !isValidId(grantedToDoctor)
+  ) {
+    throw new ApiError(400, "Invalid doctor ID");
+  }
 
-  if (ids.some((id) => !mongoose.Types.ObjectId.isValid(id))) {
-    throw new ApiError(400, "One or more IDs are invalid");
+  if (
+    medicalRecord !== undefined &&
+    medicalRecord !== null &&
+    !isValidId(medicalRecord)
+  ) {
+    throw new ApiError(400, "Invalid medical record ID");
+  }
+
+  if (
+    expiresAt &&
+    (
+      Number.isNaN(Date.parse(expiresAt)) ||
+      new Date(expiresAt) <= new Date()
+    )
+  ) {
+    throw new ApiError(400, "Invalid consent expiry date");
   }
 
   const consent = await Consent.create({
-    patient,
+    patient: req.user.profileId,
     grantedToHospital,
-    grantedToDoctor,
-    medicalRecord,
+    grantedToDoctor: grantedToDoctor || null,
+    medicalRecord: medicalRecord || null,
     consentType,
-    purpose,
-    accessLevel,
-    expiresAt,
-    ipAddress,
-    deviceInfo,
+    purpose: purpose.trim(),
+    accessLevel: accessLevel || "Read",
+    expiresAt: expiresAt || null,
+    status: "Pending",
   });
 
-  return res
-    .status(201)
-    .json(
-      new ApiResponse(
-        201,
-        consent,
-        "Consent created successfully"
-      )
-    );
+  return res.status(201).json(
+    new ApiResponse(
+      201,
+      consent,
+      "Consent request created successfully"
+    )
+  );
 });
 
-// GET ALL CONSENTS
+// GET ALL CONSENTS - Role scoped
 const getAllConsents = asyncHandler(async (req, res) => {
-  const consents = await Consent.find()
-    .populate("patient")
-    .populate("grantedToHospital")
-    .populate("grantedToDoctor")
-    .populate("medicalRecord")
-    .sort({ createdAt: -1 });
+  const scope = getConsentScope(req.user);
 
-  return res
-    .status(200)
-    .json(
-      new ApiResponse(
-        200,
-        consents,
-        "Consents fetched successfully"
-      )
-    );
+  const consents = await populateConsent(
+    Consent.find(scope)
+  ).sort({ createdAt: -1 });
+
+  return res.status(200).json(
+    new ApiResponse(
+      200,
+      consents,
+      "Consents fetched successfully"
+    )
+  );
 });
 
-// GET CONSENT BY ID
+// GET CONSENT BY ID - Role scoped
 const getConsentById = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
-  if (!mongoose.Types.ObjectId.isValid(id)) {
+  if (!isValidId(id)) {
     throw new ApiError(400, "Invalid consent ID");
   }
 
-  const consent = await Consent.findById(id)
-    .populate("patient")
-    .populate("grantedToHospital")
-    .populate("grantedToDoctor")
-    .populate("medicalRecord");
+  const scope = getConsentScope(req.user);
+
+  const consent = await populateConsent(
+    Consent.findOne({
+      _id: id,
+      ...scope,
+    })
+  );
 
   if (!consent) {
     throw new ApiError(404, "Consent not found");
   }
 
-  return res
-    .status(200)
-    .json(
-      new ApiResponse(
-        200,
-        consent,
-        "Consent fetched successfully"
-      )
-    );
+  return res.status(200).json(
+    new ApiResponse(
+      200,
+      consent,
+      "Consent fetched successfully"
+    )
+  );
 });
 
-// GET CONSENTS BY PATIENT
+// GET CONSENTS BY PATIENT - Role scoped
 const getConsentsByPatient = asyncHandler(async (req, res) => {
   const { patientId } = req.params;
 
-  if (!mongoose.Types.ObjectId.isValid(patientId)) {
+  if (!isValidId(patientId)) {
     throw new ApiError(400, "Invalid patient ID");
   }
 
-  const consents = await Consent.find({
-    patient: patientId,
-  })
-    .populate("grantedToHospital")
-    .populate("grantedToDoctor")
-    .populate("medicalRecord")
-    .sort({ createdAt: -1 });
+  const scope = getConsentScope(req.user);
 
-  return res
-    .status(200)
-    .json(
-      new ApiResponse(
-        200,
-        consents,
-        "Patient consents fetched successfully"
-      )
-    );
+  const consents = await populateConsent(
+    Consent.find({
+      patient: patientId,
+      ...scope,
+    })
+  ).sort({ createdAt: -1 });
+
+  return res.status(200).json(
+    new ApiResponse(
+      200,
+      consents,
+      "Patient consents fetched successfully"
+    )
+  );
 });
 
-// UPDATE CONSENT
-const updateConsent = asyncHandler(async (req, res) => {
-  const { id } = req.params;
+// APPROVE CONSENT - Patient only
+const approveConsent = asyncHandler(async (req, res) => {
+  if (req.user.role !== "patient") {
+    throw new ApiError(
+      403,
+      "Only the patient can approve consent"
+    );
+  }
 
-  if (!mongoose.Types.ObjectId.isValid(id)) {
-    throw new ApiError(400, "Invalid consent ID");
+  const consent = await getPatientConsent(
+    req.params.id,
+    req.user.profileId
+  );
+
+  if (consent.status !== "Pending") {
+    throw new ApiError(
+      400,
+      "Only pending consent requests can be approved"
+    );
+  }
+
+  if (
+    consent.expiresAt &&
+    consent.expiresAt <= new Date()
+  ) {
+    consent.status = "Expired";
+    await consent.save();
+
+    throw new ApiError(400, "Consent request has expired");
+  }
+
+  consent.status = "Approved";
+  consent.grantedAt = new Date();
+
+  await consent.save();
+
+  return res.status(200).json(
+    new ApiResponse(
+      200,
+      consent,
+      "Consent approved successfully"
+    )
+  );
+});
+
+// UPDATE CONSENT - Patient only, pending requests only
+const updateConsent = asyncHandler(async (req, res) => {
+  if (req.user.role !== "patient") {
+    throw new ApiError(
+      403,
+      "Only the patient can update their consent request"
+    );
+  }
+
+  const consent = await getPatientConsent(
+    req.params.id,
+    req.user.profileId
+  );
+
+  if (consent.status !== "Pending") {
+    throw new ApiError(
+      400,
+      "Only pending consent requests can be updated"
+    );
   }
 
   const allowedFields = [
-    "consentType",
     "purpose",
     "accessLevel",
-    "status",
     "expiresAt",
-    "revokedAt",
-    "revokedReason",
   ];
-
-  const updateData = {};
 
   for (const field of allowedFields) {
     if (req.body[field] !== undefined) {
-      updateData[field] = req.body[field];
+      consent[field] = req.body[field];
     }
   }
 
-  const consent = await Consent.findByIdAndUpdate(
-    id,
-    { $set: updateData },
-    {
-      new: true,
-      runValidators: true,
-    }
-  )
-    .populate("patient")
-    .populate("grantedToHospital")
-    .populate("grantedToDoctor")
-    .populate("medicalRecord");
-
-  if (!consent) {
-    throw new ApiError(404, "Consent not found");
-  }
-
-  return res
-    .status(200)
-    .json(
-      new ApiResponse(
-        200,
-        consent,
-        "Consent updated successfully"
-      )
+  if (
+    !consent.purpose?.trim() ||
+    (
+      consent.expiresAt &&
+      consent.expiresAt <= new Date()
+    )
+  ) {
+    throw new ApiError(
+      400,
+      "Valid purpose and future expiry date are required"
     );
+  }
+
+  await consent.save();
+
+  return res.status(200).json(
+    new ApiResponse(
+      200,
+      consent,
+      "Consent updated successfully"
+    )
+  );
 });
 
-// REVOKE CONSENT
+// REVOKE CONSENT - Patient only
 const revokeConsent = asyncHandler(async (req, res) => {
-  const { id } = req.params;
-  const { revokedReason } = req.body;
-
-  if (!mongoose.Types.ObjectId.isValid(id)) {
-    throw new ApiError(400, "Invalid consent ID");
-  }
-
-  const consent = await Consent.findByIdAndUpdate(
-    id,
-    {
-      $set: {
-        status: "Revoked",
-        revokedAt: new Date(),
-        revokedReason: revokedReason || "Consent revoked by patient",
-      },
-    },
-    {
-      new: true,
-      runValidators: true,
-    }
-  )
-    .populate("patient")
-    .populate("grantedToHospital")
-    .populate("grantedToDoctor")
-    .populate("medicalRecord");
-
-  if (!consent) {
-    throw new ApiError(404, "Consent not found");
-  }
-
-  return res
-    .status(200)
-    .json(
-      new ApiResponse(
-        200,
-        consent,
-        "Consent revoked successfully"
-      )
+  if (req.user.role !== "patient") {
+    throw new ApiError(
+      403,
+      "Only the patient can revoke their consent"
     );
-});
-
-// DELETE CONSENT
-const deleteConsent = asyncHandler(async (req, res) => {
-  const { id } = req.params;
-
-  if (!mongoose.Types.ObjectId.isValid(id)) {
-    throw new ApiError(400, "Invalid consent ID");
   }
 
-  const consent = await Consent.findByIdAndDelete(id);
+  const consent = await getPatientConsent(
+    req.params.id,
+    req.user.profileId
+  );
 
-  if (!consent) {
-    throw new ApiError(404, "Consent not found");
-  }
-
-  return res
-    .status(200)
-    .json(
-      new ApiResponse(
-        200,
-        null,
-        "Consent deleted successfully"
-      )
+  if (!["Approved", "Pending"].includes(consent.status)) {
+    throw new ApiError(
+      400,
+      "This consent cannot be revoked"
     );
+  }
+
+  consent.status = "Revoked";
+  consent.revokedAt = new Date();
+  consent.revokedReason =
+    req.body.revokedReason?.trim() ||
+    "Consent revoked by patient";
+
+  await consent.save();
+
+  return res.status(200).json(
+    new ApiResponse(
+      200,
+      consent,
+      "Consent revoked successfully"
+    )
+  );
 });
 
 export {
@@ -270,7 +362,7 @@ export {
   getAllConsents,
   getConsentById,
   getConsentsByPatient,
+  approveConsent,
   updateConsent,
   revokeConsent,
-  deleteConsent,
 };

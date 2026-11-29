@@ -1,65 +1,86 @@
-import { Router } from "express";
 
+import { Router } from "express";
 import verifyJWT from "../middleware/authMiddleware.js";
 import authorizeRoles from "../middleware/roleMiddleware.js";
 
 import {
   createReferral,
   getAllReferrals,
+  getSentReferrals,
+  getReceivedReferrals,
   getReferralById,
   getReferralsByPatient,
-  updateReferral,
-  deleteReferral,
+  decideReferral,
+  completeReferral,
+  cancelReferral,
 } from "../controllers/ReferralController.js";
 
 const router = Router();
 
-// Create Referral
+// All referral routes require authentication
+router.use(verifyJWT);
+
+// Create referral - Doctor only
 router.post(
   "/",
-  verifyJWT,
-  authorizeRoles("doctor", "hospitalAdmin", "superAdmin"),
+  authorizeRoles("doctor"),
   createReferral
 );
 
-// Get All Referrals
+// Sent referrals
+router.get(
+  "/sent",
+  authorizeRoles("doctor", "hospitalAdmin", "superAdmin"),
+  getSentReferrals
+);
+
+// Received referrals
+router.get(
+  "/received",
+  authorizeRoles("hospitalAdmin", "superAdmin"),
+  getReceivedReferrals
+);
+
+// Get referrals based on logged-in user's role
 router.get(
   "/",
-  verifyJWT,
   authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
   getAllReferrals
 );
 
-// Get Referrals by Patient
+// Get referrals for a specific patient
 router.get(
   "/patient/:patientId",
-  verifyJWT,
   authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
   getReferralsByPatient
 );
 
-// Get Referral by ID
+// Accept or reject referral - Receiving Hospital Admin only
+router.patch(
+  "/:id/decision",
+  authorizeRoles("hospitalAdmin"),
+  decideReferral
+);
+
+// Complete accepted referral
+router.patch(
+  "/:id/complete",
+  authorizeRoles("doctor", "hospitalAdmin"),
+  completeReferral
+);
+
+// Cancel pending referral - Doctor only
+router.patch(
+  "/:id/cancel",
+  authorizeRoles("doctor"),
+  cancelReferral
+);
+
+// Get a single referral
 router.get(
   "/:id",
-  verifyJWT,
   authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
   getReferralById
-);
-
-// Update Referral
-router.patch(
-  "/:id",
-  verifyJWT,
-  authorizeRoles("doctor", "hospitalAdmin", "superAdmin"),
-  updateReferral
-);
-
-// Delete Referral
-router.delete(
-  "/:id",
-  verifyJWT,
-  authorizeRoles("doctor", "hospitalAdmin", "superAdmin"),
-  deleteReferral
 );
 
 export default router;

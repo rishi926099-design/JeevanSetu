@@ -1,3 +1,4 @@
+
 import { Router } from "express";
 
 import verifyJWT from "../middleware/authMiddleware.js";
@@ -10,65 +11,61 @@ import {
   getConsentsByPatient,
   updateConsent,
   revokeConsent,
-  deleteConsent,
+  approveConsent,
 } from "../controllers/ConsentController.js";
 
 const router = Router();
 
-// Create Consent
+// All routes require authentication
+router.use(verifyJWT);
+
+// Create consent - Patient only
 router.post(
   "/",
-  verifyJWT,
-  authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
+  authorizeRoles("patient"),
   createConsent
 );
 
-// Get All Consents
+// Get all role-scoped consents
 router.get(
   "/",
-  verifyJWT,
   authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
   getAllConsents
 );
 
-// Get Consents by Patient
+// Get consents by patient
 router.get(
   "/patient/:patientId",
-  verifyJWT,
   authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
   getConsentsByPatient
 );
 
-// Get Consent by ID
+// Get consent by ID
 router.get(
   "/:id",
-  verifyJWT,
   authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
   getConsentById
 );
 
-// Update Consent
+// Approve consent - Patient only
+router.patch(
+  "/:id/approve",
+  authorizeRoles("patient"),
+  approveConsent
+);
+
+// Update pending consent - Patient only
 router.patch(
   "/:id",
-  verifyJWT,
-  authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
+  authorizeRoles("patient"),
   updateConsent
 );
 
-// Revoke Consent
+// Revoke consent - Patient only
 router.patch(
   "/:id/revoke",
-  verifyJWT,
-  authorizeRoles("patient", "doctor", "hospitalAdmin", "superAdmin"),
+  authorizeRoles("patient"),
   revokeConsent
-);
-
-// Delete Consent
-router.delete(
-  "/:id",
-  verifyJWT,
-  authorizeRoles("patient", "superAdmin"),
-  deleteConsent
 );
 
 export default router;

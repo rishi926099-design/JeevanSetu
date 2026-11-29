@@ -1,3 +1,4 @@
+
 import mongoose from "mongoose";
 
 const { Schema, model } = mongoose;
@@ -47,12 +48,20 @@ const appointmentSchema = new Schema(
       type: String,
       required: true,
       trim: true,
+      match: [
+        /^([01]\d|2[0-3]):([0-5]\d)$/,
+        "Start time must be in HH:mm format",
+      ],
     },
 
     endTime: {
       type: String,
       required: true,
       trim: true,
+      match: [
+        /^([01]\d|2[0-3]):([0-5]\d)$/,
+        "End time must be in HH:mm format",
+      ],
     },
 
     reason: {
@@ -118,9 +127,25 @@ const appointmentSchema = new Schema(
   }
 );
 
+// Validate appointment time range
+appointmentSchema.pre("validate", function () {
+  if (
+    this.startTime &&
+    this.endTime &&
+    this.startTime >= this.endTime
+  ) {
+    this.invalidate(
+      "endTime",
+      "End time must be later than start time"
+    );
+  }
+});
+
+// Compound indexes
 appointmentSchema.index({
   doctor: 1,
   appointmentDate: 1,
+  startTime: 1,
 });
 
 appointmentSchema.index({

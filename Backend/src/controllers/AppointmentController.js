@@ -1,43 +1,141 @@
+
+import mongoose from "mongoose";
+
 import asyncHandler from "../utils/asyncHandler.js";
 import ApiError from "../utils/ApiError.js";
 import ApiResponse from "../utils/ApiResponse.js";
-import Appointment from "../models/Appointment.js";
 
-// CREATE APPOINTMENT
-const createAppointment = asyncHandler(async (req, res) => {
-  const {
-    patient,
-    doctor,
-    hospital,
-    department,
-    specialization,
-    appointmentDate,
-    startTime,
-    endTime,
-    reason,
-    symptoms,
-    notes,
-    appointmentType,
-    meetingLink,
-  } = req.body;
+import Appointment from "../models/Appointment.js";
+import Doctor from "../models/Doctor.js";
+import Hospital from "../models/Hospital.js";
+
+const isValidId = (id) =>
+  Boolean(id) && mongoose.Types.ObjectId.isValid(String(id));
+
+const populateAppointment = (query) =>
+  query
+    .populate("patient")
+    .populate("doctor")
+    .populate("hospital")
+    .populate("department")
+    .populate("specialization");
+
+const getAppointmentScope = (user) => {
+  if (!user) {
+    throw new ApiError(401, "Authentication required");
+  }
+
+  if (user.role === "superAdmin") {
+    return {};
+  }
+
+  if (!isValidId(user.profileId)) {
+    throw new ApiError(403, "Valid user profile is required");
+  }
+
+  if (user.role === "patient") {
+    return { patient: user.profileId };
+  }
+
+  if (user.role === "doctor") {
+    return { doctor: user.profileId };
+  }
+
+  if (user.role === "hospitalAdmin") {
+    if (user.profileType !== "Hospital") {
+      throw new ApiError(403, "Invalid hospital administrator profile");
+    }
+
+    return { hospital: user.profileId };
+  }
+
+  throw new ApiError(403, "Access denied");
+};
+
+const validateAppointmentTime = (startTime, endTime) => {
+  const timePattern = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
   if (
-    !patient ||
-    !doctor ||
-    !hospital ||
-    !appointmentDate ||
-    !startTime ||
-    !endTime ||
-    !reason
+    !timePattern.test(startTime || "") ||
+    !timePattern.test(endTime || "")
   ) {
     throw new ApiError(
       400,
-      "Patient, doctor, hospital, date, time and reason are required"
+      "Time must be in HH:mm format"
     );
   }
 
-  const appointment = await Appointment.create({
-    patient,
+  if (startTime >= endTime) {
+    throw new ApiError(
+      400,
+      "End time must be later than start time"
+    );
+  }
+};
+
+const getAppointmentDateRange = (dateValue) => {
+  const date = new Date(dateValue);
+
+  if (Number.isNaN(date.getTime())) {
+    throw new ApiError(400, "Invalid appointment date");
+  }
+
+  const start = new Date(date);
+  start.setUTCHours(0, 0, 0, 0);
+
+  const end = new Date(start);
+  end.setUTCDate(end.getUTCDate() + 1);
+
+  return { start, end };
+};
+
+// Check overlapping appointments for the same doctor.
+const checkDoctorAvailability = async ({
+  doctor,
+  appointmentDate,
+  startTime,
+  endTime,
+  excludeId,
+}) => {
+  const { start, end } = getAppointmentDateRange(appointmentDate);
+
+  const filter = {
+    doctor,
+    appointmentDate: {
+      $gte: start,
+      $lt: end,
+    },
+    status: {
+      $nin: ["Cancelled", "Completed"],
+    },
+    startTime: { $lt: endTime },
+    endTime: { $gt: startTime },
+  };
+
+  if (excludeId) {
+    filter._id = { $ne: excludeId };
+  }
+
+  const conflict = await Appointment.findOne(filter);
+
+  if (conflict) {
+    throw new ApiError(
+      409,
+      "Doctor already has an appointment during this time"
+    );
+  }
+};
+
+// CREATE APPOINTMENT - Patient only
+const createAppointment = asyncHandler(async (req, res) => {
+  if (req.user.role !== "patient" || !isValidId(req.user.profileId)) {
+    throw new ApiError(
+      403,
+      "Only patients can create appointments"
+    );
+  }
+
+  const {
     doctor,
     hospital,
     department,
@@ -49,7 +147,90 @@ const createAppointment = asyncHandler(async (req, res) => {
     symptoms,
     notes,
     appointmentType,
-    meetingLink,
+  } = req.body;
+
+  if (
+    !isValidId(doctor) ||
+    !isValidId(hospital) ||
+    !appointmentDate ||
+    !startTime ||
+    !endTime ||
+    !reason?.trim?.()
+  ) {
+    throw new ApiError(
+      400,
+      "Valid doctor, hospital, date, time and reason are required"
+    );
+  }
+
+  validateAppointmentTime(startTime, endTime);
+
+  const dateRange = getAppointmentDateRange(appointmentDate);
+
+  if (new Date(appointmentDate) < new Date()) {
+    throw new ApiError(
+      400,
+      "Appointment date cannot be in the past"
+    );
+  }
+
+  const verifiedDoctor = await Doctor.findOne({
+    _id: doctor,
+    accountStatus: "Active",
+    isVerified: true,
+    verificationStatus: "Verified",
+    hospitals: {
+      $elemMatch: {
+        hospital,
+        employmentStatus: {
+          $in: ["Full-Time", "Part-Time", "Visiting", "Consultant"],
+        },
+      },
+    },
+  });
+
+  if (!verifiedDoctor) {
+    throw new ApiError(
+      403,
+      "Doctor is not verified or associated with this hospital"
+    );
+  }
+
+  const activeHospital = await Hospital.findOne({
+    _id: hospital,
+    status: "Active",
+    isDeleted: { $ne: true },
+    "verification.isVerified": true,
+    "verification.verificationStatus": "Verified",
+  });
+
+  if (!activeHospital) {
+    throw new ApiError(
+      403,
+      "Hospital is not active or verified"
+    );
+  }
+
+  await checkDoctorAvailability({
+    doctor: verifiedDoctor._id,
+    appointmentDate: dateRange.start,
+    startTime,
+    endTime,
+  });
+
+  const appointment = await Appointment.create({
+    patient: req.user.profileId,
+    doctor: verifiedDoctor._id,
+    hospital: activeHospital._id,
+    department,
+    specialization,
+    appointmentDate: dateRange.start,
+    startTime,
+    endTime,
+    reason: reason.trim(),
+    symptoms,
+    notes,
+    appointmentType,
   });
 
   return res.status(201).json(
@@ -61,37 +242,29 @@ const createAppointment = asyncHandler(async (req, res) => {
   );
 });
 
-// GET ALL APPOINTMENTS
+// GET ALL APPOINTMENTS - Role scoped
 const getAllAppointments = asyncHandler(async (req, res) => {
-  const filter = {};
-
-  if (req.user.role === "patient") {
-    filter.patient = req.user.profileId;
-  }
-
-  if (req.user.role === "doctor") {
-    filter.doctor = req.user.profileId;
-  }
-
-  if (req.user.role === "hospitalAdmin") {
-    filter.hospital = req.user.profileId;
-  }
+  const filter = getAppointmentScope(req.user);
 
   if (req.query.status) {
     filter.status = req.query.status;
   }
 
   if (req.query.date) {
-    filter.appointmentDate = new Date(req.query.date);
+    const { start, end } = getAppointmentDateRange(req.query.date);
+
+    filter.appointmentDate = {
+      $gte: start,
+      $lt: end,
+    };
   }
 
-  const appointments = await Appointment.find(filter)
-    .populate("patient")
-    .populate("doctor")
-    .populate("hospital")
-    .populate("department")
-    .populate("specialization")
-    .sort({ appointmentDate: 1, startTime: 1 });
+  const appointments = await populateAppointment(
+    Appointment.find(filter)
+  ).sort({
+    appointmentDate: 1,
+    startTime: 1,
+  });
 
   return res.status(200).json(
     new ApiResponse(
@@ -102,14 +275,20 @@ const getAllAppointments = asyncHandler(async (req, res) => {
   );
 });
 
-// GET APPOINTMENT BY ID
+// GET APPOINTMENT BY ID - Role scoped
 const getAppointmentById = asyncHandler(async (req, res) => {
-  const appointment = await Appointment.findById(req.params.id)
-    .populate("patient")
-    .populate("doctor")
-    .populate("hospital")
-    .populate("department")
-    .populate("specialization");
+  if (!isValidId(req.params.id)) {
+    throw new ApiError(400, "Invalid appointment ID");
+  }
+
+  const scope = getAppointmentScope(req.user);
+
+  const appointment = await populateAppointment(
+    Appointment.findOne({
+      _id: req.params.id,
+      ...scope,
+    })
+  );
 
   if (!appointment) {
     throw new ApiError(404, "Appointment not found");
@@ -126,7 +305,32 @@ const getAppointmentById = asyncHandler(async (req, res) => {
 
 // UPDATE APPOINTMENT
 const updateAppointment = asyncHandler(async (req, res) => {
-  const allowedFields = [
+  if (!isValidId(req.params.id)) {
+    throw new ApiError(400, "Invalid appointment ID");
+  }
+
+  const scope = getAppointmentScope(req.user);
+
+  const appointment = await Appointment.findOne({
+    _id: req.params.id,
+    ...scope,
+  });
+
+  if (!appointment) {
+    throw new ApiError(404, "Appointment not found");
+  }
+
+  if (appointment.status === "Cancelled" ||
+      appointment.status === "Completed") {
+    throw new ApiError(
+      400,
+      "This appointment can no longer be updated"
+    );
+  }
+
+  const role = req.user.role;
+
+  const patientFields = [
     "appointmentDate",
     "startTime",
     "endTime",
@@ -134,40 +338,62 @@ const updateAppointment = asyncHandler(async (req, res) => {
     "symptoms",
     "notes",
     "appointmentType",
-    "status",
-    "meetingLink",
-    "cancellationReason",
   ];
 
-  const updateData = {};
+  const staffFields = [
+    ...patientFields,
+    "status",
+    "meetingLink",
+  ];
 
-  allowedFields.forEach((field) => {
+  const allowedFields =
+    role === "patient" ? patientFields : staffFields;
+if (role === "patient" && appointment.status !== "Scheduled") {
+
+    throw new ApiError(
+      403,
+      "Patients can only update pending appointments"
+    );
+  }
+
+  const changes = {};
+
+  for (const field of allowedFields) {
     if (req.body[field] !== undefined) {
-      updateData[field] = req.body[field];
+      changes[field] = req.body[field];
     }
-  });
-
-  if (updateData.status === "Cancelled") {
-    updateData.cancelledAt = new Date();
   }
 
-  const appointment = await Appointment.findByIdAndUpdate(
-    req.params.id,
-    { $set: updateData },
-    {
-      new: true,
-      runValidators: true,
-    }
-  )
-    .populate("patient")
-    .populate("doctor")
-    .populate("hospital")
-    .populate("department")
-    .populate("specialization");
+  const newStartTime = changes.startTime ?? appointment.startTime;
+  const newEndTime = changes.endTime ?? appointment.endTime;
+  const newDate = changes.appointmentDate ?? appointment.appointmentDate;
 
-  if (!appointment) {
-    throw new ApiError(404, "Appointment not found");
+  validateAppointmentTime(newStartTime, newEndTime);
+
+  if (changes.appointmentDate || changes.startTime || changes.endTime) {
+    const { start } = getAppointmentDateRange(newDate);
+
+    await checkDoctorAvailability({
+      doctor: appointment.doctor,
+      appointmentDate: start,
+      startTime: newStartTime,
+      endTime: newEndTime,
+      excludeId: appointment._id,
+    });
+
+    appointment.appointmentDate = start;
   }
+
+  if (
+    changes.status !== undefined &&
+    !["Scheduled", "Confirmed", "Completed", "No-Show"].includes(changes.status)
+  ) {
+    throw new ApiError(400, "Invalid appointment status transition");
+  }
+
+  Object.assign(appointment, changes);
+
+  await appointment.save();
 
   return res.status(200).json(
     new ApiResponse(
@@ -178,29 +404,38 @@ const updateAppointment = asyncHandler(async (req, res) => {
   );
 });
 
-// CANCEL APPOINTMENT
+// CANCEL APPOINTMENT - Authorized owner or staff
 const cancelAppointment = asyncHandler(async (req, res) => {
-  const { cancellationReason } = req.body;
+  if (!isValidId(req.params.id)) {
+    throw new ApiError(400, "Invalid appointment ID");
+  }
 
-  const appointment = await Appointment.findByIdAndUpdate(
-    req.params.id,
-    {
-      $set: {
-        status: "Cancelled",
-        cancellationReason:
-          cancellationReason || "Appointment cancelled",
-        cancelledAt: new Date(),
-      },
-    },
-    {
-      new: true,
-      runValidators: true,
-    }
-  );
+  const scope = getAppointmentScope(req.user);
+
+  const appointment = await Appointment.findOne({
+    _id: req.params.id,
+    ...scope,
+  });
 
   if (!appointment) {
     throw new ApiError(404, "Appointment not found");
   }
+
+  if (["Cancelled", "Completed"].includes(appointment.status)) {
+    throw new ApiError(
+      400,
+      "This appointment cannot be cancelled"
+    );
+  }
+
+  appointment.status = "Cancelled";
+  appointment.cancellationReason =
+    req.body.cancellationReason?.trim() ||
+    "Appointment cancelled";
+
+  appointment.cancelledAt = new Date();
+
+  await appointment.save();
 
   return res.status(200).json(
     new ApiResponse(
@@ -211,30 +446,10 @@ const cancelAppointment = asyncHandler(async (req, res) => {
   );
 });
 
-// DELETE APPOINTMENT
-const deleteAppointment = asyncHandler(async (req, res) => {
-  const appointment = await Appointment.findByIdAndDelete(
-    req.params.id
-  );
-
-  if (!appointment) {
-    throw new ApiError(404, "Appointment not found");
-  }
-
-  return res.status(200).json(
-    new ApiResponse(
-      200,
-      null,
-      "Appointment deleted successfully"
-    )
-  );
-});
-
 export {
   createAppointment,
   getAllAppointments,
   getAppointmentById,
   updateAppointment,
   cancelAppointment,
-  deleteAppointment,
 };

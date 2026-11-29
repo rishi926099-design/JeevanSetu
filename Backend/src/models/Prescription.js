@@ -1,20 +1,21 @@
+
 import mongoose from "mongoose";
 
-/**
- * Medicine Sub Schema
- */
+// Medicine Sub Schema
 const medicineSchema = new mongoose.Schema(
   {
     medicineName: {
       type: String,
       required: true,
       trim: true,
+      maxlength: 150,
     },
 
     dosage: {
       type: String,
       required: true,
       trim: true,
+      maxlength: 100,
     },
 
     frequency: {
@@ -37,6 +38,7 @@ const medicineSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+      maxlength: 100,
     },
 
     route: {
@@ -59,6 +61,7 @@ const medicineSchema = new mongoose.Schema(
     instructions: {
       type: String,
       trim: true,
+      maxlength: 1000,
     },
 
     beforeMeal: {
@@ -69,6 +72,12 @@ const medicineSchema = new mongoose.Schema(
     afterMeal: {
       type: Boolean,
       default: true,
+      validate: {
+        validator: function (value) {
+          return !(value && this.beforeMeal);
+        },
+        message: "Medicine cannot be both before and after meal",
+      },
     },
   },
   {
@@ -76,10 +85,7 @@ const medicineSchema = new mongoose.Schema(
   }
 );
 
-/**
- * Prescription Schema
- */
-
+// Prescription Schema
 const prescriptionSchema = new mongoose.Schema(
   {
     patient: {
@@ -112,15 +118,18 @@ const prescriptionSchema = new mongoose.Schema(
 
     medicines: {
       type: [medicineSchema],
+      required: true,
       validate: {
-        validator: (value) => value.length > 0,
-        message: "At least one medicine is required.",
+        validator: (value) =>
+          Array.isArray(value) && value.length > 0,
+        message: "At least one medicine is required",
       },
     },
 
     diagnosis: {
       type: String,
       trim: true,
+      maxlength: 1000,
     },
 
     additionalInstructions: {
@@ -136,6 +145,7 @@ const prescriptionSchema = new mongoose.Schema(
 
     validTill: {
       type: Date,
+      default: null,
     },
 
     status: {
@@ -149,19 +159,37 @@ const prescriptionSchema = new mongoose.Schema(
   }
 );
 
-/**
- * Indexes
- */
+// Date validation
+prescriptionSchema.pre("validate", function () {
+  if (
+    this.validTill &&
+    this.prescribedDate &&
+    this.validTill <= this.prescribedDate
+  ) {
+    this.invalidate(
+      "validTill",
+      "Validity date must be later than prescribed date"
+    );
+  }
+});
 
+// Indexes
 prescriptionSchema.index({
   patient: 1,
   prescribedDate: -1,
 });
 
+prescriptionSchema.index({
+  doctor: 1,
+  status: 1,
+});
 
+prescriptionSchema.index({
+  hospital: 1,
+  status: 1,
+});
 
-/**
- * Export Model
- */
-
-export const Prescription = mongoose.model("Prescription", prescriptionSchema);
+export const Prescription = mongoose.model(
+  "Prescription",
+  prescriptionSchema
+);

@@ -1,3 +1,4 @@
+
 import mongoose from "mongoose";
 
 import { Consent } from "../models/Consent.js";
@@ -10,22 +11,38 @@ const checkConsent = asyncHandler(async (req, res, next) => {
     req.body.patient ||
     req.query.patientId;
 
-  if (!patientId) {
-    throw new ApiError(
-      400,
-      "Patient ID is required to verify consent"
-    );
+  const hospitalId =
+    req.body.hospital ||
+    req.params.hospitalId ||
+    req.query.hospitalId;
+
+  if (!patientId || !mongoose.Types.ObjectId.isValid(patientId)) {
+    throw new ApiError(400, "Valid patient ID is required");
   }
 
-  if (!mongoose.Types.ObjectId.isValid(patientId)) {
-    throw new ApiError(400, "Invalid patient ID");
+  if (!hospitalId || !mongoose.Types.ObjectId.isValid(hospitalId)) {
+    throw new ApiError(400, "Valid hospital ID is required");
   }
 
-  // Patient accessing their own records
-  if (
-    req.user.role === "patient" &&
-    req.user.profileId.toString() === patientId.toString()
-  ) {
+  if (!req.user) {
+    throw new ApiError(401, "Authentication required");
+  }
+
+  const role = req.user.role;
+  const profileId = req.user.profileId;
+
+  // Patient can access their own records.
+  if (role === "patient") {
+    if (
+      !profileId ||
+      profileId.toString() !== patientId.toString()
+    ) {
+      throw new ApiError(
+        403,
+        "You can only access your own records"
+      );
+    }
+
     req.consent = {
       bypass: true,
       reason: "Patient accessing own records",
@@ -34,60 +51,83 @@ const checkConsent = asyncHandler(async (req, res, next) => {
     return next();
   }
 
-  // Hospital Admin / Super Admin
-  // can continue for administrative operations.
-  if (
-    req.user.role === "hospitalAdmin" ||
-    req.user.role === "superAdmin"
-  ) {
+  // SuperAdmin bypass must be audited by the calling operation.
+  if (role === "superAdmin") {
     req.consent = {
       bypass: true,
-      reason: "Administrative access",
+      reason: "SuperAdmin administrative access",
     };
 
     return next();
   }
 
-  // Doctor access requires approved consent
-  if (req.user.role !== "doctor") {
+  if (!profileId || !mongoose.Types.ObjectId.isValid(profileId)) {
+    throw new ApiError(403, "Valid user profile is required");
+  }
+
+  const now = new Date();
+
+  const consentQuery = {
+    patient: patientId,
+    grantedToHospital: hospitalId,
+    status: "Approved",
+    revokedAt: null,
+    consentType: {
+      $in: [
+        "Medical Record Access",
+        "Full Health Record",
+      ],
+    },
+    accessLevel: "Full Access",
+    $or: [
+      { expiresAt: null },
+      { expiresAt: { $gt: now } },
+    ],
+    medicalRecord: null,
+  };
+
+  // Doctor requires consent granted specifically to them.
+  if (role === "doctor") {
+    consentQuery.grantedToDoctor = profileId;
+  }
+
+  // Hospital Admin requires hospital-level consent
+  // and must belong to the target hospital.
+  else if (role === "hospitalAdmin") {
+    if (
+      req.user.profileType !== "Hospital" ||
+      profileId.toString() !== hospitalId.toString()
+    ) {
+      throw new ApiError(
+        403,
+        "You do not administer this hospital"
+      );
+    }
+
+    // Hospital-level consent:
+    // Do not require a specific doctor.
+    consentQuery.grantedToDoctor = null;
+  } else {
     throw new ApiError(
       403,
       "You do not have permission to access this patient's records"
     );
   }
 
-  const consent = await Consent.findOne({
-    patient: patientId,
-    grantedToDoctor: req.user.profileId,
-    status: "Approved",
-    $or: [
-      { expiresAt: null },
-      { expiresAt: { $gt: new Date() } },
-    ],
-  }).sort({ grantedAt: -1 });
+  const consent = await Consent.findOne(consentQuery).sort({
+    grantedAt: -1,
+  });
 
   if (!consent) {
     throw new ApiError(
       403,
-      "Valid patient consent is required to access this patient's records"
-    );
-  }
-
-  // Check access level
-  if (
-    consent.accessLevel !== "Read" &&
-    consent.accessLevel !== "Read & Download" &&
-    consent.accessLevel !== "Full Access"
-  ) {
-    throw new ApiError(
-      403,
-      "Your consent access level does not allow this operation"
+      "Valid full-access patient consent is required"
     );
   }
 
   req.consent = consent;
 
-  next();
+  return next();
 });
 
 export default checkConsent;
