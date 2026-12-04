@@ -36,8 +36,16 @@ const createHospital = asyncHandler(async (req, res) => {
     throw new ApiError(400, "City, district, state and pincode are required");
   }
 
+  if (!contact?.email || !contact?.phone) {
+  throw new ApiError(400, "Hospital email and phone are required");
+}
+
+if (!hospitalType || !ownership) {
+  throw new ApiError(400, "Hospital type and ownership are required");
+}
+
   const normalizedCode = hospitalCode.toUpperCase().trim();
-  const normalizedRegistration = registrationNumber.trim();
+  const normalizedRegistration = registrationNumber.trim().toUpperCase();
 
   const existingHospital = await Hospital.findOne({
     $or: [
@@ -85,10 +93,13 @@ const createHospital = asyncHandler(async (req, res) => {
 const getAllHospitals = asyncHandler(async (req, res) => {
   const { city, state, hospitalType, ownership, search } = req.query;
 
-  const filter = {
-    isDeleted: false,
-    status: "Active",
-  };
+const filter = {
+  isDeleted: false,
+};
+
+if (req.user.role !== "superAdmin") {
+  filter.status = "Active";
+}
 
   if (city) {
     filter["address.city"] = new RegExp(`^${city}$`, "i");
@@ -112,7 +123,9 @@ const getAllHospitals = asyncHandler(async (req, res) => {
 
   const hospitals = await Hospital.find(filter)
     .sort({ createdAt: -1 })
-    .select("-documents");
+    .select(
+  "-documents -patients -appointments -referrals -createdBy -updatedBy -verification.verifiedBy"
+)
 
   return res.status(200).json(
     new ApiResponse(200, hospitals, "Hospitals fetched successfully")
@@ -144,6 +157,15 @@ const getHospitalById = asyncHandler(async (req, res) => {
 // UPDATE HOSPITAL
 const updateHospital = asyncHandler(async (req, res) => {
   const { id } = req.params;
+  if (
+  req.user.role === "hospitalAdmin" &&
+  String(req.user.profileId) !== String(id)
+) {
+  throw new ApiError(
+    403,
+    "You can only update your own hospital"
+  );
+}
 
   if (!mongoose.Types.ObjectId.isValid(id)) {
     throw new ApiError(400, "Invalid hospital ID");
@@ -158,12 +180,42 @@ const updateHospital = asyncHandler(async (req, res) => {
     throw new ApiError(404, "Hospital not found");
   }
 
-  const updates = { ...req.body };
+ const allowedFields = [
+  "hospitalName",
+  "description",
+  "logo",
+  "contact",
+  "address",
+  "departments",
+  "specializations",
+  "facilities",
+  "services",
+  "capacity",
+  "workingHours",
+  "emergencyServices",
+];
 
-  delete updates._id;
-  delete updates.createdBy;
-  delete updates.isDeleted;
-  delete updates.updatedBy;
+if (req.user.role === "superAdmin") {
+  allowedFields.push(
+    "hospitalCode",
+    "registrationNumber",
+    "hospitalType",
+    "ownership",
+    "status"
+  );
+}
+
+const updates = {};
+
+for (const field of allowedFields) {
+  if (Object.hasOwn(req.body, field)) {
+    updates[field] = req.body[field];
+  }
+}
+
+if (Object.keys(updates).length === 0) {
+  throw new ApiError(400, "No valid fields to update");
+}
 
   if (updates.hospitalCode) {
     updates.hospitalCode = updates.hospitalCode.toUpperCase().trim();
@@ -233,6 +285,8 @@ const deleteHospital = asyncHandler(async (req, res) => {
   );
 });
 
+const createHospitalAdmin = asyncHandler(async (req, res) => {
+
 // EXPORTS
 export {
   createHospital,
@@ -240,4 +294,5 @@ export {
   getHospitalById,
   updateHospital,
   deleteHospital,
+
 };

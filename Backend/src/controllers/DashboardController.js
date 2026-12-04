@@ -7,7 +7,7 @@ import { Prescription } from "../models/Prescription.js";
 import { Referral } from "../models/Referral.js";
 import Appointment from "../models/Appointment.js";
 import Notification from "../models/Notification.js";
-
+import User from "../models/User.js";
 
 // ==========================================
 // PATIENT DASHBOARD
@@ -247,9 +247,31 @@ const getHospitalAdminDashboard = asyncHandler(
 // SUPER ADMIN DASHBOARD
 // ==========================================
 
+
+// ==========================================
+// SUPER ADMIN DASHBOARD
+// ==========================================
+
 const getSuperAdminDashboard = asyncHandler(
   async (req, res) => {
+
+    // Verify Super Admin role
+    if (req.user?.role !== "superAdmin") {
+      throw new ApiError(
+        403,
+        "Access denied. Super Admin access required."
+      );
+    }
+
     const [
+      totalUsers,
+      totalPatients,
+      totalDoctors,
+      totalHospitalAdmins,
+      totalSuperAdmins,
+      activeUsers,
+      inactiveUsers,
+      suspendedUsers,
       totalMedicalRecords,
       totalPrescriptions,
       totalReferrals,
@@ -257,6 +279,37 @@ const getSuperAdminDashboard = asyncHandler(
       pendingReferrals,
       unreadNotifications,
     ] = await Promise.all([
+
+      User.countDocuments(),
+
+      User.countDocuments({
+        role: "patient",
+      }),
+
+      User.countDocuments({
+        role: "doctor",
+      }),
+
+      User.countDocuments({
+        role: "hospitalAdmin",
+      }),
+
+      User.countDocuments({
+        role: "superAdmin",
+      }),
+
+      User.countDocuments({
+        accountStatus: "Active",
+      }),
+
+      User.countDocuments({
+        accountStatus: "Inactive",
+      }),
+
+      User.countDocuments({
+        accountStatus: "Suspended",
+      }),
+
       MedicalRecord.countDocuments(),
 
       Prescription.countDocuments(),
@@ -279,6 +332,14 @@ const getSuperAdminDashboard = asyncHandler(
       new ApiResponse(
         200,
         {
+          totalUsers,
+          totalPatients,
+          totalDoctors,
+          totalHospitalAdmins,
+          totalSuperAdmins,
+          activeUsers,
+          inactiveUsers,
+          suspendedUsers,
           totalMedicalRecords,
           totalPrescriptions,
           totalReferrals,
@@ -291,6 +352,7 @@ const getSuperAdminDashboard = asyncHandler(
     );
   }
 );
+
 
 
 export {

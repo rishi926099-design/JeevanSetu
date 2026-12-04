@@ -103,7 +103,7 @@ const userSchema = new Schema(
     profileType: {
       type: String,
       required: true,
-      enum: ["Patient", "Doctor", "Hospital"],
+      enum: ["Patient", "Doctor", "Hospital","Admin"],
       index: true,
     },
   },
